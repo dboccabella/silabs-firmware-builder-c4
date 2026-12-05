@@ -15,6 +15,7 @@
  *
  ******************************************************************************/
 
+#include <string.h>
 #include "app/framework/include/af.h"
 #ifdef SL_COMPONENT_CATALOG_PRESENT
 #include "sl_component_catalog.h"
@@ -245,5 +246,65 @@ void sl_button_on_change(const sl_button_t *handle)
   }
 }
 #endif // SL_CATALOG_SIMPLE_BUTTON_PRESENT
+
+
+//----------------------
+// Control4 remotes (SR250 / SR260)
+//
+// Right after joining or rejoining, a Control4 remote asks its PARENT router who the
+// controller is:   profile 0xC25D, cluster 0x0001, EP 2 -> 2,
+//                  ZCL 08 <tsn> 00 | 0800 0900 0a00   (Read Attributes 0x0008, 0x0009, 0x000A)
+// Control4's own switches and dimmers answer (captured):
+//                  00 <tsn> 01 | 0800 00 21 0000 | 0900 00 f0 <controller EUI64> | 0a00 00 20 02
+// A router that stays silent makes an SR260 rejoin every few seconds. This router answers
+// the same way, naming the Home Assistant coordinator as the controller.
+
+#define C4_PROFILE_ID      0xC25D
+#define C4_CLUSTER_ID      0x0001
+#define C4_ENDPOINT        2
+#define ZCL_READ_ATTRS     0x00
+#define ZCL_READ_ATTRS_RSP 0x01
+
+// Home Assistant coordinator IEEE 54:0f:57:ff:fe:c1:f6:1a, little-endian as sent on air.
+static const uint8_t c4_controller_eui64[8] = { 0x1a, 0xf6, 0xc1, 0xfe, 0xff, 0x57, 0x0f, 0x54 };
+
+bool sl_zigbee_af_pre_message_received_cb(sl_zigbee_af_incoming_message_t *incomingMessage)
+{
+  sl_zigbee_aps_frame_t *in = incomingMessage->apsFrame;
+
+  if (in->profileId != C4_PROFILE_ID
+      || in->clusterId != C4_CLUSTER_ID
+      || in->destinationEndpoint != C4_ENDPOINT
+      || incomingMessage->msgLen < 5
+      || incomingMessage->message[2] != ZCL_READ_ATTRS) {
+    return false;  // not the Control4 identity read: normal processing
+  }
+
+  uint8_t rsp[] = {
+    0x00, incomingMessage->message[1], ZCL_READ_ATTRS_RSP,  // ZCL header, same TSN
+    0x08, 0x00, 0x00, 0x21, 0x00, 0x00,                     // 0x0008 uint16 = 0
+    0x09, 0x00, 0x00, 0xF0,                                 // 0x0009 EUI64 = controller
+    0, 0, 0, 0, 0, 0, 0, 0,
+    0x0A, 0x00, 0x00, 0x20, 0x02,                           // 0x000A uint8 = 2
+  };
+  memcpy(&rsp[13], c4_controller_eui64, sizeof(c4_controller_eui64));
+
+  sl_zigbee_aps_frame_t out;
+  memset(&out, 0, sizeof(out));
+  out.profileId = C4_PROFILE_ID;
+  out.clusterId = C4_CLUSTER_ID;
+  out.sourceEndpoint = C4_ENDPOINT;
+  out.destinationEndpoint = in->sourceEndpoint;
+  out.options = SL_ZIGBEE_APS_OPTION_RETRY;
+
+  sl_status_t status = sl_zigbee_af_send_unicast(SL_ZIGBEE_OUTGOING_DIRECT,
+                                                 incomingMessage->source,
+                                                 &out,
+                                                 sizeof(rsp),
+                                                 rsp);
+  sl_zigbee_app_debug_println("C4 identity reply to 0x%04X: 0x%X",
+                              incomingMessage->source, status);
+  return true;  // handled
+}
 
 #endif //#if (LARGE_NETWORK_TESTING == 0)
