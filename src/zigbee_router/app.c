@@ -265,8 +265,22 @@ void sl_button_on_change(const sl_button_t *handle)
 #define ZCL_READ_ATTRS     0x00
 #define ZCL_READ_ATTRS_RSP 0x01
 
-// Home Assistant coordinator IEEE 54:0f:57:ff:fe:c1:f6:1a, little-endian as sent on air.
-static const uint8_t c4_controller_eui64[8] = { 0x1a, 0xf6, 0xc1, 0xfe, 0xff, 0x57, 0x0f, 0x54 };
+// The controller is the network's Trust Center (the Home Assistant coordinator). Its EUI64 is
+// read from the stack's security state, so one build works on any network. The stack keeps it
+// little-endian, the same byte order as on air.
+static bool c4_controller_eui64(uint8_t eui64[8])
+{
+  sl_zigbee_current_security_state_t state;
+  if (sl_zigbee_get_current_security_state(&state) != SL_STATUS_OK) {
+    return false;
+  }
+  static const uint8_t zero[8] = { 0 };
+  if (memcmp(state.trustCenterLongAddress, zero, sizeof(zero)) == 0) {
+    return false;  // not known (distributed network or not joined yet)
+  }
+  memcpy(eui64, state.trustCenterLongAddress, 8);
+  return true;
+}
 
 bool sl_zigbee_af_pre_message_received_cb(sl_zigbee_af_incoming_message_t *incomingMessage)
 {
@@ -287,7 +301,11 @@ bool sl_zigbee_af_pre_message_received_cb(sl_zigbee_af_incoming_message_t *incom
     0, 0, 0, 0, 0, 0, 0, 0,
     0x0A, 0x00, 0x00, 0x20, 0x02,                           // 0x000A uint8 = 2
   };
-  memcpy(&rsp[13], c4_controller_eui64, sizeof(c4_controller_eui64));
+  if (!c4_controller_eui64(&rsp[13])) {
+    sl_zigbee_app_debug_println("C4 identity read from 0x%04X: Trust Center EUI64 unknown",
+                                incomingMessage->source);
+    return false;  // nothing to answer with: normal processing
+  }
 
   sl_zigbee_aps_frame_t out;
   memset(&out, 0, sizeof(out));
