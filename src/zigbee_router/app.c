@@ -297,11 +297,16 @@ bool sl_zigbee_af_pre_message_received_cb(sl_zigbee_af_incoming_message_t *incom
   out.destinationEndpoint = in->sourceEndpoint;
   out.options = SL_ZIGBEE_APS_OPTION_RETRY;
 
-  sl_status_t status = sl_zigbee_af_send_unicast(SL_ZIGBEE_OUTGOING_DIRECT,
-                                                 incomingMessage->source,
-                                                 &out,
-                                                 sizeof(rsp),
-                                                 rsp);
+  // The stack-level send: the framework's sl_zigbee_af_send_unicast() refuses (0x21, invalid
+  // parameter) a source endpoint that is not one of this router's own ZCL endpoints.
+  uint8_t aps_sequence = 0;
+  sl_status_t status = sl_zigbee_send_unicast(SL_ZIGBEE_OUTGOING_DIRECT,
+                                              incomingMessage->source,
+                                              &out,
+                                              0,  // message tag
+                                              sizeof(rsp),
+                                              rsp,
+                                              &aps_sequence);
   sl_zigbee_app_debug_println("C4 identity reply to 0x%04X: 0x%X",
                               incomingMessage->source, status);
   return true;  // handled
